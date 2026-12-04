@@ -1,399 +1,310 @@
-# SAM 3: Segment Anything with Concepts
+# SAM 3 Road Intrusion Detection
 
-Meta Superintelligence Labs
+A real-time, open-vocabulary **road intrusion and roadway hazard detection pipeline** built on top of Meta's [SAM 3 (Segment Anything with Concepts)](https://github.com/facebookresearch/sam3), designed for fixed roadside CCTV streams and edge GPU deployment (e.g., NVIDIA Jetson AGX Thor).
 
-[Nicolas Carion](https://www.nicolascarion.com/)\*,
-[Laura Gustafson](https://scholar.google.com/citations?user=c8IpF9gAAAAJ&hl=en)\*,
-[Yuan-Ting Hu](https://scholar.google.com/citations?user=E8DVVYQAAAAJ&hl=en)\*,
-[Shoubhik Debnath](https://scholar.google.com/citations?user=fb6FOfsAAAAJ&hl=en)\*,
-[Ronghang Hu](https://ronghanghu.com/)\*,
-[Didac Suris](https://www.didacsuris.com/)\*,
-[Chaitanya Ryali](https://scholar.google.com/citations?user=4LWx24UAAAAJ&hl=en)\*,
-[Kalyan Vasudev Alwala](https://scholar.google.co.in/citations?user=m34oaWEAAAAJ&hl=en)\*,
-[Haitham Khedr](https://hkhedr.com/)\*, Andrew Huang,
-[Jie Lei](https://jayleicn.github.io/),
-[Tengyu Ma](https://scholar.google.com/citations?user=VeTSl0wAAAAJ&hl=en),
-[Baishan Guo](https://scholar.google.com/citations?user=BC5wDu8AAAAJ&hl=en),
-Arpit Kalla, [Markus Marks](https://damaggu.github.io/),
-[Joseph Greer](https://scholar.google.com/citations?user=guL96CkAAAAJ&hl=en),
-Meng Wang, [Peize Sun](https://peizesun.github.io/),
-[Roman Rädle](https://scholar.google.com/citations?user=Tpt57v0AAAAJ&hl=en),
-[Triantafyllos Afouras](https://www.robots.ox.ac.uk/~afourast/),
-[Effrosyni Mavroudi](https://scholar.google.com/citations?user=vYRzGGEAAAAJ&hl=en),
-[Katherine Xu](https://k8xu.github.io/)°,
-[Tsung-Han Wu](https://patrickthwu.com/)°,
-[Yu Zhou](https://yu-bryan-zhou.github.io/)°,
-[Liliane Momeni](https://scholar.google.com/citations?user=Lb-KgVYAAAAJ&hl=en)°,
-[Rishi Hazra](https://rishihazra.github.io/)°,
-[Shuangrui Ding](https://mark12ding.github.io/)°,
-[Sagar Vaze](https://sgvaze.github.io/)°,
-[Francois Porcher](https://scholar.google.com/citations?user=LgHZ8hUAAAAJ&hl=en)°,
-[Feng Li](https://fengli-ust.github.io/)°,
-[Siyuan Li](https://siyuanliii.github.io/)°,
-[Aishwarya Kamath](https://ashkamath.github.io/)°,
-[Ho Kei Cheng](https://hkchengrex.com/)°,
-[Piotr Dollar](https://pdollar.github.io/)†,
-[Nikhila Ravi](https://nikhilaravi.com/)†,
-[Kate Saenko](https://ai.bu.edu/ksaenko.html)†,
-[Pengchuan Zhang](https://pzzhang.github.io/pzzhang/)†,
-[Christoph Feichtenhofer](https://feichtenhofer.github.io/)†
+> **Upstream attribution:** This repository builds upon [facebookresearch/sam3](https://github.com/facebookresearch/sam3). For the original SAM 3 model overview, SA-Co benchmarks, and upstream notebook guides, see [`README_SAM3.md`](README_SAM3.md).
 
-\* core contributor, ° intern, † project lead, order is random within groups
+---
 
-[[`Paper`](https://ai.meta.com/research/publications/sam-3-segment-anything-with-concepts/)]
-[[`Project`](https://ai.meta.com/sam3)]
-[[`Demo`](https://segment-anything.com/)]
-[[`Blog`](https://ai.meta.com/blog/segment-anything-model-3/)]
-[[`BibTeX`](#citing-sam-3)]
+## Overview
 
-![SAM 3 architecture](assets/model_diagram.png?raw=true) SAM 3 is a unified foundation model for promptable segmentation in images and videos. It can detect, segment, and track objects using text or visual prompts such as points, boxes, and masks. Compared to its predecessor [SAM 2](https://github.com/facebookresearch/sam2), SAM 3 introduces the ability to exhaustively segment all instances of an open-vocabulary concept specified by a short text phrase or exemplars. Unlike prior work, SAM 3 can handle a vastly larger set of open-vocabulary prompts. It achieves 75-80% of human performance on our new [SA-CO benchmark](https://github.com/facebookresearch/sam3?tab=readme-ov-file#sa-co-dataset) which contains 270K unique concepts, over 50 times more than existing benchmarks.
+Applying 2D open-vocabulary segmentation directly to roadside CCTV footage leads to recurring failure modes in long-running field deployments: background objects (overhanging branches, hillside rock patterns, roadside foliage) falsely overlap the 2D road mask, road ROI masks drift or bloat under monotonic union updates, low-FPS night-time flicker fragments object identities, and continuous per-frame grounding saturates edge GPUs.
 
-This breakthrough is driven by an innovative data engine that has automatically annotated over 4 million unique concepts, creating the largest high-quality open-vocabulary segmentation dataset to date. In addition, SAM 3 introduces a new model architecture featuring a presence token that improves discrimination between closely related text prompts (e.g., “a player in white” vs. “a player in red”), as well as a decoupled detector–tracker design that minimizes task interference and scales efficiently with data.
+This project addresses these challenges through a modular clip-based detection pipeline ([`scripts/task2_road_hazard_lib/`](scripts/task2_road_hazard_lib/)) targeting four primary static roadway intrusion/hazard categories:
+
+- **Rockfall / Debris** (`road_rock`)
+- **Soil / Mud** (`road_soil_or_mud`)
+- **Fallen Trees / Branches** (`road_fallen_tree`)
+- **Pooled Water / Flooding** (`road_water`)
+- *(Optional / extensible)* **Pedestrians on Road** (`road_person`, using a dedicated feet-on-road test in [`person.py`](scripts/task2_road_hazard_lib/person.py) that bypasses planar ground-depth filtering)
+
+---
+
+## Key Contributions
+
+1. **Stabilized Road ROI Tracking ([`road.py`](scripts/task2_road_hazard_lib/road.py))**
+   - Replaces unbounded union accumulation with a `replace`-mode road ROI updater guarded by a maximum frame-coverage gate (`DEFAULT_ROAD_MAX_MASK_FRAME_RATIO = 0.5`) and configurable periodic refresh (`--road-refresh-interval-seconds`), preventing road mask bloat over multi-hour runs while adapting to camera pan/tilt.
+2. **Lazy 3D Depth Consistency Filter ([`depth.py`](scripts/task2_road_hazard_lib/depth.py))**
+   - Verifies whether 2D road-overlapping hazard masks actually lie on the road plane by comparing depth along the contact line ($\text{perimeter} \cap \text{road}$) against an adjacent road band ($\tau = 0.15$ relative depth tolerance), paired with a `phantom_only` off-road body guard.
+   - Invoked lazily only when verifiable candidates survive 2D ROI filtering. Supports both HuggingFace Depth-Anything-V2 (`--depth-backend hf`) and local Depth-Anything-3 metric weights (`--depth-backend da3`).
+3. **Sparse-FPS Per-Object Hazard Tracking ([`tracking.py`](scripts/task2_road_hazard_lib/tracking.py))**
+   - Motion-model-free `HazardTracker` tailored for fixed CCTV and low sampling cadences (0.2–1.0 FPS). Associates detections via category-wise greedy mask IoU with a centroid-distance fallback, tracks elapsed dwell time in seconds, and uses hierarchical track lifetimes (confirmed tracks persist up to 12 hours to bridge night-time detection flicker; unconfirmed single-frame noise retires in 300 seconds).
+4. **Decoupled Clip Pipeline, Change Gating & Multi-Camera GPU Batching ([`clip_consumer.py`](scripts/task2_road_hazard_lib/clip_consumer.py), [`change_gate.py`](scripts/task2_road_hazard_lib/change_gate.py), [`gpu_batcher.py`](scripts/task2_road_hazard_lib/gpu_batcher.py))**
+   - Decouples FFmpeg RTSP clip recording (`clip_recorder.py`) from GPU inference (`--consume-clips`) with cross-clip strided sampling (`clip_extract.py`) and background decode prefetching.
+   - Optional road-ROI grayscale frame-change gating (`--change-gating`) skips SAM 3 + depth grounding on static scenes while advancing tracker dwell times, bounded by a periodic forced re-grounding heartbeat (`--change-gate-max-skip-sec 20`).
+   - Multi-camera worker threads (`--camera-workers > 1`) feed a central `GpuBatcher` that coalesces same-prompt inference requests across cameras within VRAM limits (`--gpu-batch-size`).
+5. **Event Still & Pre/Post Original Footage Archiving ([`event_clip.py`](scripts/task2_road_hazard_lib/event_clip.py))**
+   - `EventRecorder` writes an immediate detection still and assembles a $\pm 10\text{ s}$ original-footage event clip at an independent output FPS (`--event-clip-fps`). Output directories can be isolated via `--output-namespace` when co-located with an external clip capturer.
+6. **Optional Road-ROI Tiling Pass ([`tiling.py`](scripts/task2_road_hazard_lib/tiling.py))**
+   - Opt-in `--tile-mode roi` crops and letterboxes the road ROI to SAM 3's native 1008×1008 resolution to improve recall on small, distant hazards.
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart TD
+    A[RTSP Stream / External Capturer] -->|clip_recorder.py<br/>FFmpeg 3s clips| B[(tmp/*.mp4)]
+    B --> C[select_next_clip<br/>FIFO unclaimed clip]
+    C --> D[decode_frames_strided<br/>Cross-clip frame stride + prefetch]
+    D --> E{Change Gating?<br/>Road ROI static}
+    E -->|Static, skip GPU| F[Reuse last grounded detections]
+    E -->|Changed / Heartbeat| G[GPU: SAM 3 Encode & Grounding<br/>+ Central GpuBatcher]
+    G --> H[finalize_frame<br/>CPU Filter Chain]
+    F --> H
+    H --> I[Render Overlay JPEG<br/>Hazard frames only]
+    I --> J[EventRecorder<br/>Detection still + ±10s original clip]
+    H --> K[JSONL / Event Log / timing.csv]
+```
+
+### Per-Frame Filter Chain (`finalize_frame`)
+
+```text
+Raw SAM 3 Hazard Masks (per category)
+  ├─ 1. filter_by_road_roi         2D overlap ratio / absolute pixel floor / road-coverage guard
+  ├─ 2. Depth Consistency Filter   Contact-line vs. neighbor road depth (τ = 0.15) + phantom_only body guard (lazy)
+  ├─ 3. limit_hazard_detections    Per-category cap (--max-detections-per-category)
+  ├─ 4. Optional YOLO Suppression  Drop hazard masks inside vehicle bounding boxes (--use-yolo)
+  ├─ 5. TemporalConfirmation       Category-level window confirmation (--temporal-window / --temporal-min-hits)
+  └─ 6. HazardTracker.update       Mask IoU + centroid association, persistent track_id & dwell_sec
+```
 
 <p align="center">
-  <img src="assets/dog.gif" width=380 />
-  <img src="assets/player.gif" width=380 />
+  <img src="docs/superpowers/specs/images/2026-05-28-depth-consistency/fig1_c_strategy_geometry.png" width="46%" alt="Depth consistency contact-line geometry" />
+  <img src="docs/superpowers/specs/images/2026-05-28-depth-consistency/fig2_pipeline_lazy_invocation.png" width="46%" alt="Lazy depth invocation pipeline" />
 </p>
 
-## Latest updates
+For a complete module-by-module walkthrough, see [`scripts/task2_road_hazard_lib/PIPELINE.md`](scripts/task2_road_hazard_lib/PIPELINE.md).
 
-**03/27/2026 -- SAM 3.1 Object Multiplex is released. It introduces a shared-memory approach for joint multi-object tracking that is significantly faster without sacrificing accuracy.**
+---
 
-- A new suite of improved model checkpoints (denoted as **SAM 3.1**) are released on [Hugging Face](https://huggingface.co/facebook/sam3.1). See [`RELEASE_SAM3p1.md`](RELEASE_SAM3p1.md) for full details.
-  * To use the new SAM 3.1 checkpoints, you need the latest model code from this repo. If you have installed an earlier version of this repo, pull the latest code from this repo (with `git pull`), and then reinstall the repo following [Installation](#installation) below.
+## Repository Structure
+
+```text
+sam3-road-intrusion-detection/
+├── README.md                              # Project documentation (this file)
+├── README_SAM3.md                         # Original Meta SAM 3 README
+├── LICENSE                                # Meta SAM License
+├── pyproject.toml                         # Package metadata (numpy>=1.26, transformers>=4.40)
+├── sam3/                                  # Upstream SAM 3 package (minor importlib.resources patch in model_builder.py)
+├── scripts/
+│   ├── task2_road_hazard.py               # CLI entry point
+│   ├── task2_road_hazard_lib/             # Core detection pipeline (26 Python modules + PIPELINE.md)
+│   ├── bench_*.py                         # Clip/phase throughput benchmark scripts
+│   ├── spike_*.py                         # Grounding batch / megabatch profiling scripts
+│   └── gpu_util_monitor.py                # Headless GPU utilization & memory sampler
+├── test/                                  # Unit & integration test suite (31 pipeline tests + upstream io_utils)
+├── deploy/                                # Edge / Jetson deployment helpers (setup.sh, run.sh, requirements.sam3.txt)
+└── docs/superpowers/specs/                # Design specifications and architecture figures
+```
+
+---
 
 ## Installation
 
 ### Prerequisites
 
-- Python 3.12 or higher
-- PyTorch 2.7 or higher
-- CUDA-compatible GPU with CUDA 12.6 or higher
+- Python 3.12+
+- PyTorch 2.7+ with CUDA 12.6+ (tested with PyTorch 2.10.0 + CUDA 12.8)
+- `ffmpeg` on `PATH` (required for live RTSP clip recording and event clip assembly)
 
-1. **Create a new Conda environment:**
+### Local Setup
 
 ```bash
-conda create -n sam3 python=3.12
-conda deactivate
+# 1. Create and activate Conda environment
+conda create -n sam3 python=3.12 -y
 conda activate sam3
-```
 
-2. **Install PyTorch with CUDA support:**
-
-```bash
+# 2. Install PyTorch with CUDA support
 pip install torch==2.10.0 torchvision --index-url https://download.pytorch.org/whl/cu128
-```
 
-3. **Clone the repository and install the package:**
-
-```bash
-git clone https://github.com/facebookresearch/sam3.git
-cd sam3
+# 3. Clone and install package in editable mode
+git clone https://github.com/qkrwogus98/sam3-road-intrusion-detection.git
+cd sam3-road-intrusion-detection
 pip install -e .
+
+# 4. Install pipeline runtime extras (OpenCV, etc. if not already present)
+pip install opencv-python
 ```
 
-4. **Install additional dependencies for example notebooks or development:**
+### Model Weights
+
+- **Online (HuggingFace Hub):** Request access to [`facebook/sam3`](https://huggingface.co/facebook/sam3) and authenticate via `hf auth login`. Depth-Anything-V2 (`depth-anything/Depth-Anything-V2-Small-hf`) downloads automatically on first use.
+- **Offline / Air-Gapped:** Pass `--sam3-weights /path/to/sam3.pt` to load SAM 3 directly from a local checkpoint without HuggingFace Hub access, and optionally use `--depth-backend da3 --da3-root <path> --da3-weights <path>` for local Depth-Anything-3 metric weights.
+
+---
+
+## Usage
+
+Entry point: `scripts/task2_road_hazard.py` (requires `PYTHONPATH=scripts` or running directly as a script).
+
+### 1. Single Image or Image Directory
 
 ```bash
-# For running example notebooks
-pip install -e ".[notebooks]"
+# Single image
+python scripts/task2_road_hazard.py \
+  --image path/to/road_frame.jpg \
+  --output out_demo
 
-# For development
-pip install -e ".[train,dev]"
+# Sorted directory of images
+python scripts/task2_road_hazard.py \
+  --image-dir path/to/frames/ \
+  --output out_demo
 ```
 
-5. **Optional dependencies for faster inference**
-```bash
-pip install einops ninja && pip install flash-attn-3 --no-deps --index-url https://download.pytorch.org/whl/cu128
-pip install git+https://github.com/ronghanghu/cc_torch.git
-```
-
-## Getting Started
-
-⚠️ Before using SAM 3, please request access to the checkpoints on the SAM 3
-Hugging Face [repo](https://huggingface.co/facebook/sam3). Once accepted, you
-need to be authenticated to download the checkpoints. You can do this by running
-the following [steps](https://huggingface.co/docs/huggingface_hub/en/quick-start#authentication)
-(e.g. `hf auth login` after generating an access token.)
-
-### Basic Usage
-
-```python
-import torch
-#################################### For Image ####################################
-from PIL import Image
-from sam3.model_builder import build_sam3_image_model
-from sam3.model.sam3_image_processor import Sam3Processor
-# Load the model
-model = build_sam3_image_model()
-processor = Sam3Processor(model)
-# Load an image
-image = Image.open("<YOUR_IMAGE_PATH.jpg>")
-inference_state = processor.set_image(image)
-# Prompt the model with text
-output = processor.set_text_prompt(state=inference_state, prompt="<YOUR_TEXT_PROMPT>")
-
-# Get the masks, bounding boxes, and scores
-masks, boxes, scores = output["masks"], output["boxes"], output["scores"]
-
-#################################### For Video ####################################
-
-from sam3.model_builder import build_sam3_video_predictor
-
-video_predictor = build_sam3_video_predictor()
-video_path = "<YOUR_VIDEO_PATH>" # a JPEG folder or an MP4 video file
-# Start a session
-response = video_predictor.handle_request(
-    request=dict(
-        type="start_session",
-        resource_path=video_path,
-    )
-)
-response = video_predictor.handle_request(
-    request=dict(
-        type="add_prompt",
-        session_id=response["session_id"],
-        frame_index=0, # Arbitrary frame index
-        text="<YOUR_TEXT_PROMPT>",
-    )
-)
-output = response["outputs"]
-```
-
-## Examples
-
-The `examples` directory contains notebooks demonstrating how to use SAM3 with
-various types of prompts:
-
-- [`sam3_image_predictor_example.ipynb`](examples/sam3_image_predictor_example.ipynb)
-  : Demonstrates how to prompt SAM 3 with text and visual box prompts on images.
-- [`sam3_video_predictor_example.ipynb`](examples/sam3_video_predictor_example.ipynb)
-  : Demonstrates how to prompt SAM 3 with text prompts on videos, and doing
-  further interactive refinements with points.
-- [`sam3_image_batched_inference.ipynb`](examples/sam3_image_batched_inference.ipynb)
-  : Demonstrates how to run batched inference with SAM 3 on images.
-- [`sam3_agent.ipynb`](examples/sam3_agent.ipynb): Demonsterates the use of SAM
-  3 Agent to segment complex text prompt on images.
-- [`saco_gold_silver_vis_example.ipynb`](examples/saco_gold_silver_vis_example.ipynb)
-  : Shows a few examples from SA-Co image evaluation set.
-- [`saco_veval_vis_example.ipynb`](examples/saco_veval_vis_example.ipynb) :
-  Shows a few examples from SA-Co video evaluation set.
-
-There are additional notebooks in the examples directory that demonstrate how to
-use SAM 3 for interactive instance segmentation in images and videos (SAM 1/2
-tasks), or as a tool for an MLLM, and how to run evaluations on the SA-Co
-dataset.
-
-To run the Jupyter notebook examples:
+### 2. Local Video File
 
 ```bash
-# Make sure you have the notebooks dependencies installed
-pip install -e ".[notebooks]"
-
-# Start Jupyter notebook
-jupyter notebook examples/sam3_image_predictor_example.ipynb
+python scripts/task2_road_hazard.py \
+  --video path/to/road_clip.mp4 \
+  --output out_video \
+  --process-every-seconds 1.0 \
+  --device cuda
 ```
 
-## Model
+### 3. Live RTSP Multi-Camera Stream (Record + Infer)
 
-SAM 3 consists of a detector and a tracker that share a vision encoder. It has 848M parameters. The
-detector is a DETR-based model conditioned on text, geometry, and image
-exemplars. The tracker inherits the SAM 2 transformer encoder-decoder
-architecture, supporting video segmentation and interactive refinement.
+Create a local stream list file (e.g., `ip`, which is excluded by `.gitignore` — **never commit real credentials or camera URLs**), one RTSP URL per line:
 
-## Image Results
+```text
+rtsp://user:password@camera-host-1.example:554/stream1
+rtsp://user:password@camera-host-2.example:554/stream1
+```
 
-<div align="center">
-<table style="min-width: 80%; border: 2px solid #ddd; border-collapse: collapse">
-  <thead>
-    <tr>
-      <th rowspan="3" style="border-right: 2px solid #ddd; padding: 12px 20px">Model</th>
-      <th colspan="3" style="text-align: center; border-right: 2px solid #ddd; padding: 12px 20px">Instance Segmentation</th>
-      <th colspan="5" style="text-align: center; padding: 12px 20px">Box Detection</th>
-    </tr>
-    <tr>
-      <th colspan="2" style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">LVIS</th>
-      <th style="text-align: center; border-right: 2px solid #ddd; padding: 12px 20px">SA-Co/Gold</th>
-      <th colspan="2" style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">LVIS</th>
-      <th colspan="2" style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">COCO</th>
-      <th style="text-align: center; padding: 12px 20px">SA-Co/Gold</th>
-    </tr>
-    <tr>
-      <th style="text-align: center; padding: 12px 20px">cgF1</th>
-      <th style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">AP</th>
-      <th style="text-align: center; border-right: 2px solid #ddd; padding: 12px 20px">cgF1</th>
-      <th style="text-align: center; padding: 12px 20px">cgF1</th>
-      <th style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">AP</th>
-      <th style="text-align: center; padding: 12px 20px">AP</th>
-      <th style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">AP<sub>o</sub>
-</th>
-      <th style="text-align: center; padding: 12px 20px">cgF1</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td style="border-right: 2px solid #ddd; padding: 10px 20px">Human</td>
-      <td style="text-align: center; padding: 10px 20px">-</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">-</td>
-      <td style="text-align: center; border-right: 2px solid #ddd; padding: 10px 20px">72.8</td>
-      <td style="text-align: center; padding: 10px 20px">-</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">-</td>
-      <td style="text-align: center; padding: 10px 20px">-</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">-</td>
-      <td style="text-align: center; padding: 10px 20px">74.0</td>
-    </tr>
-    <tr>
-      <td style="border-right: 2px solid #ddd; padding: 10px 20px">OWLv2*</td>
-      <td style="text-align: center; padding: 10px 20px; color: #999">29.3</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px; color: #999">43.4</td>
-      <td style="text-align: center; border-right: 2px solid #ddd; padding: 10px 20px">24.6</td>
-      <td style="text-align: center; padding: 10px 20px; color: #999">30.2</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px; color: #999">45.5</td>
-      <td style="text-align: center; padding: 10px 20px">46.1</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">23.9</td>
-      <td style="text-align: center; padding: 10px 20px">24.5</td>
-    </tr>
-    <tr>
-      <td style="border-right: 2px solid #ddd; padding: 10px 20px">DINO-X</td>
-      <td style="text-align: center; padding: 10px 20px">-</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">38.5</td>
-      <td style="text-align: center; border-right: 2px solid #ddd; padding: 10px 20px">21.3</td>
-      <td style="text-align: center; padding: 10px 20px">-</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">52.4</td>
-      <td style="text-align: center; padding: 10px 20px">56.0</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">-</td>
-      <td style="text-align: center; padding: 10px 20px">22.5</td>
-    </tr>
-    <tr>
-      <td style="border-right: 2px solid #ddd; padding: 10px 20px">Gemini 2.5</td>
-      <td style="text-align: center; padding: 10px 20px">13.4</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">-</td>
-      <td style="text-align: center; border-right: 2px solid #ddd; padding: 10px 20px">13.0</td>
-      <td style="text-align: center; padding: 10px 20px">16.1</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">-</td>
-      <td style="text-align: center; padding: 10px 20px">-</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">-</td>
-      <td style="text-align: center; padding: 10px 20px">14.4</td>
-    </tr>
-    <tr style="border-top: 2px solid #b19c9cff">
-      <td style="border-right: 2px solid #ddd; padding: 10px 20px">SAM 3</td>
-      <td style="text-align: center; padding: 10px 20px">37.2</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">48.5</td>
-      <td style="text-align: center; border-right: 2px solid #ddd; padding: 10px 20px">54.1</td>
-      <td style="text-align: center; padding: 10px 20px">40.6</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">53.6</td>
-      <td style="text-align: center; padding: 10px 20px">56.4</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">55.7</td>
-      <td style="text-align: center; padding: 10px 20px">55.7</td>
-    </tr>
-  </tbody>
-</table>
-
-<p style="text-align: center; margin-top: 10px; font-size: 0.9em; color: #ddd;">* Partially trained on LVIS, AP<sub>o</sub> refers to COCO-O accuracy</p>
-
-</div>
-
-## Video Results
-
-<div align="center">
-<table style="min-width: 80%; border: 2px solid #ddd; border-collapse: collapse">
-  <thead>
-    <tr>
-      <th rowspan="2" style="border-right: 2px solid #ddd; padding: 12px 20px">Model</th>
-      <th colspan="2" style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">SA-V test</th>
-      <th colspan="2" style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">YT-Temporal-1B test</th>
-      <th colspan="2" style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">SmartGlasses test</th>
-      <th style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">LVVIS test</th>
-      <th style="text-align: center; padding: 12px 20px">BURST test</th>
-    </tr>
-    <tr>
-      <th style="text-align: center; padding: 12px 20px">cgF1</th>
-      <th style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">pHOTA</th>
-      <th style="text-align: center; padding: 12px 20px">cgF1</th>
-      <th style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">pHOTA</th>
-      <th style="text-align: center; padding: 12px 20px">cgF1</th>
-      <th style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">pHOTA</th>
-      <th style="text-align: center; border-right: 1px solid #eee; padding: 12px 20px">mAP</th>
-      <th style="text-align: center; padding: 12px 20px">HOTA</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td style="border-right: 2px solid #ddd; padding: 10px 20px">Human</td>
-      <td style="text-align: center; padding: 10px 20px">53.1</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">70.5</td>
-      <td style="text-align: center; padding: 10px 20px">71.2</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">78.4</td>
-      <td style="text-align: center; padding: 10px 20px">58.5</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">72.3</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">-</td>
-      <td style="text-align: center; padding: 10px 20px">-</td>
-    </tr>
-    <tr style="border-top: 2px solid #b19c9cff">
-      <td style="border-right: 2px solid #ddd; padding: 10px 20px">SAM 3</td>
-      <td style="text-align: center; padding: 10px 20px">30.3</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">58.0</td>
-      <td style="text-align: center; padding: 10px 20px">50.8</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">69.9</td>
-      <td style="text-align: center; padding: 10px 20px">36.4</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">63.6</td>
-      <td style="text-align: center; border-right: 1px solid #eee; padding: 10px 20px">36.3</td>
-      <td style="text-align: center; padding: 10px 20px">44.5</td>
-    </tr>
-  </tbody>
-</table>
-</div>
-
-## SA-Co Dataset
-
-We release 2 image benchmarks, [SA-Co/Gold](scripts/eval/gold/README.md) and
-[SA-Co/Silver](scripts/eval/silver/README.md), and a video benchmark
-[SA-Co/VEval](scripts/eval/veval/README.md). The datasets contain images (or videos) with annotated noun phrases. Each image/video and noun phrase pair is annotated with instance masks and unique IDs of each object matching the phrase. Phrases that have no matching objects (negative prompts) have no masks, shown in red font in the figure. See the linked READMEs for more details on how to download and run evaluations on the datasets.
-
-* HuggingFace host: [SA-Co/Gold](https://huggingface.co/datasets/facebook/SACo-Gold), [SA-Co/Silver](https://huggingface.co/datasets/facebook/SACo-Silver) and [SA-Co/VEval](https://huggingface.co/datasets/facebook/SACo-VEval)
-* Roboflow host: [SA-Co/Gold](https://universe.roboflow.com/sa-co-gold), [SA-Co/Silver](https://universe.roboflow.com/sa-co-silver) and [SA-Co/VEval](https://universe.roboflow.com/sa-co-veval)
-
-![SA-Co dataset](assets/sa_co_dataset.jpg?raw=true)
-
-## Development
-
-To set up the development environment:
+Run live clip recording and concurrent batched inference:
 
 ```bash
-pip install -e ".[dev,train]"
+python scripts/task2_road_hazard.py \
+  --ip-file ip \
+  --output out_live \
+  --device cuda \
+  --offload-text-encoder \
+  --camera-workers 4 \
+  --gpu-batch-size 4 \
+  --gpu-batch-wait-ms 30 \
+  --stats-interval-sec 10 \
+  --depth-backend hf \
+  --clip-fps 1.0 \
+  --road-refresh-interval-seconds 30 \
+  --change-gating \
+  --rtsp-transport tcp \
+  --stream-open-timeout-ms 5000
 ```
 
-To format the code:
+### 4. Consume-Only Mode (Co-Located Capturer / Edge Deployment)
+
+When an external process writes rolling clips into `<output>/<camera_id>/tmp/YYYYMMDD_HHMMSS_mmm.mp4`, run in consume-only mode with an isolated output namespace:
 
 ```bash
-ufmt format .
+python scripts/task2_road_hazard.py \
+  --consume-clips \
+  --output /path/to/camera_outputs \
+  --output-namespace grounding_watch \
+  --device cuda \
+  --offload-text-encoder \
+  --camera-workers 12 \
+  --gpu-batch-size 4 \
+  --clip-fps 0.2 \
+  --change-gating \
+  --change-gate-max-skip-sec 20 \
+  --road-refresh-interval-seconds 30 \
+  --sam3-weights /path/to/models/sam3/sam3.pt \
+  --depth-backend da3 \
+  --da3-root /path/to/Depth-Anything-3 \
+  --da3-weights /path/to/models/depth-anything_DA3METRIC-LARGE
 ```
 
-## Contributing
+### Per-Camera Output Layout (Clip / Consume Mode)
 
-See [contributing](CONTRIBUTING.md) and the
-[code of conduct](CODE_OF_CONDUCT.md).
+```text
+<output>/<camera_id>/
+├── tmp/                         # Input rolling clips (YYYYMMDD_HHMMSS_mmm.mp4, shared)
+└── <output_namespace>/          # Isolated outputs (or directly under <camera_id>/ if empty)
+    ├── processed/               # <stem>.done markers + overlay JPEGs for hazard frames
+    ├── events/<event_ts>/       # Detection still (.jpg) + ±window original footage (.mp4)
+    ├── depth/                   # Lazy depth map PNGs + completion markers
+    ├── road_masks/              # Cached per-camera road ROI (.npz)
+    └── log/                     # events.log, detections.jsonl, timing.csv
+```
 
-## License
+### Key CLI Options
 
-This project is licensed under the SAM License - see the [LICENSE](LICENSE) file
-for details.
+| Flag | Default | Description |
+|---|---|---|
+| `--consume-clips` | `False` | Consume pre-recorded clips from `<output>/<cam>/tmp/` without recording |
+| `--clip-seconds` | `3.0` | Length of recorded rolling clips in seconds (live mode) |
+| `--clip-fps` | `1.0` | Cross-clip frame sampling & inference rate |
+| `--change-gating` | `False` | Skip SAM 3 + depth grounding when the road ROI is unchanged |
+| `--change-gate-max-skip-sec` | `20.0` | Heartbeat forcing periodic re-grounding on fully static scenes |
+| `--camera-workers` | `1` | `1` = serial round-robin; `>1` = concurrent per-camera workers + central `GpuBatcher` |
+| `--gpu-batch-size` | `4` | Max images coalesced per GPU forward in `GpuBatcher` |
+| `--confidence` | `0.3` | SAM 3 detection confidence threshold |
+| `--overlap` | `0.01` | Minimum 2D hazard-road overlap ratio |
+| `--depth-backend` | `hf` | `hf` (Depth-Anything-V2) or `da3` (local Depth-Anything-3 metric) |
+| `--depth-consistency-tol` | `0.15` | Relative depth tolerance $\tau$ between contact line and neighbor road |
+| `--depth-body-check-mode` | `phantom_only` | Off-road body depth policy (`phantom_only`, `always`, `off`) |
+| `--track-max-age-sec` | `43200.0` | Confirmed track retirement window in seconds (12h) |
+| `--track-unconfirmed-max-age-sec` | `300.0` | Unconfirmed noise track retirement window in seconds |
+| `--event-window-sec` | `10.0` | Original footage saved before and after each hazard event ($\pm 10\text{ s}$) |
+| `--event-clip-fps` | `1.0` | Saved event clip frame rate (independent of `--clip-fps`) |
+| `--tile-mode` | `off` | `roi` enables an extra letterboxed road-ROI pass for small hazards |
+| `--offload-text-encoder` | `False` | Pre-encode fixed prompts and offload text encoder from GPU (~1.4 GB VRAM saved) |
+| `--sam3-weights` | `None` | Local `sam3.pt` checkpoint path (bypasses HuggingFace Hub) |
+| `--output-namespace` | `""` | Sub-directory isolating outputs from co-located services |
 
-## Acknowledgements
+---
 
-We would like to thank the following people for their contributions to the SAM 3 project: Alex He, Alexander Kirillov,
-Alyssa Newcomb, Ana Paula Kirschner Mofarrej, Andrea Madotto, Andrew Westbury, Ashley Gabriel, Azita Shokpour,
-Ben Samples, Bernie Huang, Carleigh Wood, Ching-Feng Yeh, Christian Puhrsch, Claudette Ward, Daniel Bolya,
-Daniel Li, Facundo Figueroa, Fazila Vhora, George Orlin, Hanzi Mao, Helen Klein, Hu Xu, Ida Cheng, Jake Kinney,
-Jiale Zhi, Jo Sampaio, Joel Schlosser, Justin Johnson, Kai Brown, Karen Bergan, Karla Martucci, Kenny Lehmann,
-Maddie Mintz, Mallika Malhotra, Matt Ward, Michelle Chan, Michelle Restrepo, Miranda Hartley, Muhammad Maaz,
-Nisha Deo, Peter Park, Phillip Thomas, Raghu Nayani, Rene Martinez Doehner, Robbie Adkins, Ross Girshik, Sasha
-Mitts, Shashank Jain, Spencer Whitehead, Ty Toledano, Valentin Gabeur, Vincent Cho, Vivian Lee, William Ngan,
-Xuehai He, Yael Yungster, Ziqi Pang, Ziyi Dou, Zoe Quake.
+## Edge Deployment (Jetson AGX Thor)
 
-## Citing SAM 3
+Helper scripts in [`deploy/`](deploy/) support running the consume pipeline inside an existing edge Python virtual environment (online or offline with pre-populated wheels in `deploy/wheel/`):
 
-If you use SAM 3 or the SA-Co dataset in your research, please use the following BibTeX entry.
+```bash
+# 1. Install additional pure-Python/mask dependencies into an existing venv
+ROAD_DEPLOY=/path/to/deploy_root bash deploy/setup.sh
+
+# 2. Launch consume pipeline with auto-restart supervisor and tegrastats GPU telemetry
+ROAD_DEPLOY=/path/to/deploy_root WORKERS=12 GBS=4 GATE=1 REFRESH=30 bash deploy/run.sh
+```
+
+Main environment variables for [`deploy/run.sh`](deploy/run.sh): `ROAD_DEPLOY`, `VENV`, `OUTPUT_ROOT`, `NAMESPACE`, `WORKERS`, `GBS`, `GATE`, `GATE_MAX_SKIP`, `REFRESH`, `SAM3_WEIGHTS`, `DA3_ROOT`, `DA3_WEIGHTS`.
+
+---
+
+## Testing & Benchmarks
+
+Run the full unit and integration test suite (178 tests across 32 files, no GPU required for mocked pipeline tests):
+
+```bash
+conda activate sam3
+PYTHONPATH=scripts python -m unittest discover -s test -p "test_*.py"
+```
+
+Profiling and monitoring utilities in `scripts/`:
+
+- [`scripts/bench_clip_phases.py`](scripts/bench_clip_phases.py) / [`scripts/bench_phase_breakdown.py`](scripts/bench_phase_breakdown.py): Per-stage latency breakdown (decode, SAM 3 encode/grounding, depth, render)
+- [`scripts/bench_clip_throughput.py`](scripts/bench_clip_throughput.py) / [`scripts/bench_process_clip.py`](scripts/bench_process_clip.py): Clip throughput & batching micro-benchmarks
+- [`scripts/gpu_util_monitor.py`](scripts/gpu_util_monitor.py): Headless GPU utilization and memory sampler for workstations and Jetson boards
+
+---
+
+## Design Documentation
+
+| Document | Topic |
+|---|---|
+| [`scripts/task2_road_hazard_lib/PIPELINE.md`](scripts/task2_road_hazard_lib/PIPELINE.md) | End-to-end architecture, filter chain, concurrency model, and module map |
+| [`docs/superpowers/specs/2026-05-28-depth-consistency-filter-design.md`](docs/superpowers/specs/2026-05-28-depth-consistency-filter-design.md) | 3D depth consistency filter geometry, lazy invocation, and diagrams |
+| [`docs/superpowers/specs/2026-05-28-road-roi-tiling-design.md`](docs/superpowers/specs/2026-05-28-road-roi-tiling-design.md) | Road-ROI crop & letterbox tiling pass for small hazards |
+| [`docs/superpowers/specs/2026-06-03-hazard-object-tracking.md`](docs/superpowers/specs/2026-06-03-hazard-object-tracking.md) | Sparse-FPS per-object tracking, hierarchical retirement, and dwell time |
+| [`docs/superpowers/specs/2026-06-05-realtime-clip-hazard-pipeline-design.md`](docs/superpowers/specs/2026-06-05-realtime-clip-hazard-pipeline-design.md) | Decoupled clip recording & inference architecture |
+| [`docs/superpowers/specs/2026-06-05-road-person-detection-design.md`](docs/superpowers/specs/2026-06-05-road-person-detection-design.md) | Optional feet-on-road pedestrian detection (`road_person`) |
+
+---
+
+## License & Citation
+
+This repository is distributed under the **SAM License** inherited from upstream SAM 3 — see [`LICENSE`](LICENSE) for details. See [`README_SAM3.md`](README_SAM3.md) for the full upstream SAM 3 documentation.
+
+If you use SAM 3 in your research, please cite the original Meta SAM 3 paper:
 
 ```bibtex
 @misc{carion2025sam3segmentconcepts,

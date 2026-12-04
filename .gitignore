@@ -151,3 +151,34 @@ Thumbs.db
 # BPE vocabulary files
 *.bpe
 *.vocab
+
+# Secrets, credentials, and camera stream lists
+ip
+ip_*
+ip.csv
+*.env
+.env.*
+*.key
+*.pem
+*.token
+.hf_token
+secrets/
+
+# Local experiment outputs and media
+outputs/
+out/
+out_*/
+road_hazard/
+rock_tracking/
+*.mp4
+!assets/videos/*.mp4
+
+# Offline deploy wheel bundles
+deploy/wheel/*.whl
+
+# Local editor and AI assistant state
+.claude/
+.agents/
+.omc/
+.remember/
+

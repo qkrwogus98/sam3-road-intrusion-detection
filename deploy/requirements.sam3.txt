@@ -1,0 +1,11 @@
+# Additional dependencies required for the SAM3 road intrusion/hazard pipeline
+# on top of a base PyTorch/CUDA venv (can be installed online via pip or
+# offline via `deploy/wheel/` if pre-populated):
+timm>=1.0.17
+ftfy==6.1.1
+iopath>=0.1.10
+wcwidth
+portalocker
+# vendored sam3/__init__ eagerly imports its train/predictor chain -> needs the
+# native `pycocotools` mask module (matplotlib NOT needed; only pycocotools.mask).
+pycocotools
